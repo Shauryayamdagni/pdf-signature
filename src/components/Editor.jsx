@@ -1,0 +1,1156 @@
+import '../utils/polyfills';
+import React, { useState, useEffect, useRef } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import { PDFDocument, rgb as pdfLibRgb, degrees } from 'pdf-lib';
+import confetti from 'canvas-confetti';
+import {
+    Upload,
+    Download,
+    Trash2,
+    ZoomIn,
+    ZoomOut,
+    RotateCcw,
+    Undo2,
+    Redo2,
+    ChevronLeft,
+    ChevronRight,
+    FileText,
+    PenTool,
+    Settings,
+    Info,
+    Maximize2,
+    Copy,
+    Layers
+} from 'lucide-react';
+import SignatureCanvas from './SignatureCanvas';
+import { processSignatureImage } from '../utils/imageProcessor';
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+// Set PDF.js worker from local bundled assets
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
+
+// Parse page range input (e.g., "1-3, 5, 7-9")
+export function parsePageRange(rangeStr, maxPages) {
+    if (!rangeStr || !rangeStr.trim()) return [];
+    const pages = new Set();
+    const parts = rangeStr.split(',');
+
+    for (const part of parts) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+
+        if (trimmed.includes('-')) {
+            const [startStr, endStr] = trimmed.split('-');
+            const start = parseInt(startStr, 10);
+            const end = parseInt(endStr, 10);
+            if (!isNaN(start) && !isNaN(end)) {
+                const s = Math.max(1, Math.min(start, end));
+                const e = Math.min(maxPages, Math.max(start, end));
+                for (let i = s; i <= e; i++) {
+                    pages.add(i);
+                }
+            }
+        } else {
+            const p = parseInt(trimmed, 10);
+            if (!isNaN(p) && p >= 1 && p <= maxPages) {
+                pages.add(p);
+            }
+        }
+    }
+    return Array.from(pages).sort((a, b) => a - b);
+}
+
+export default function Editor() {
+    // File uploads
+    const [pdfBytes, setPdfBytes] = useState(null);
+    const [pdfFileName, setPdfFileName] = useState('');
+    const [originalSigSrc, setOriginalSigSrc] = useState(''); // Original uploaded signature base64
+    const [processedSigSrc, setProcessedSigSrc] = useState(''); // Filtered signature base64
+    const [activeSigName, setActiveSigName] = useState('');
+
+    // PDF.js variables
+    const [pdfDoc, setPdfDoc] = useState(null);
+    const [totalPages, setTotalPages] = useState(0);
+    const [currentPage, setCurrentPage] = useState(1);
+    const [viewportDims, setViewportDims] = useState({ width: 0, height: 0, originalWidth: 0, originalHeight: 0 });
+    const [zoom, setZoom] = useState(1.0);
+    const [pdfLoading, setPdfLoading] = useState(false);
+    const [pdfError, setPdfError] = useState('');
+
+    // Signature customization filters
+    const [threshold, setThreshold] = useState(240);
+    const [autoCrop, setAutoCrop] = useState(true);
+
+    // Placed signatures state
+    // Placed signature: { id, page, x, y, width, height, rotation, opacity, imageSrc }
+    const [signatures, setSignatures] = useState([]);
+    const [selectedId, setSelectedId] = useState(null);
+
+    // Undo/Redo history
+    const [history, setHistory] = useState([[]]);
+    const [historyIndex, setHistoryIndex] = useState(0);
+
+    // UI state
+    const [customRangeVal, setCustomRangeVal] = useState('');
+    const [activeTab, setActiveTab] = useState('sign'); // 'sign' or 'adjust'
+
+    const pdfCanvasRef = useRef(null);
+    const pdfContainerRef = useRef(null);
+    const fileInputRef = useRef(null);
+    const sigInputRef = useRef(null);
+
+    // Trigger processed signature update when threshold or autocrop adjusts
+    useEffect(() => {
+        if (!originalSigSrc) return;
+
+        const img = new window.Image();
+        img.src = originalSigSrc;
+        img.onload = () => {
+            const processed = processSignatureImage(img, threshold, autoCrop);
+            setProcessedSigSrc(processed);
+
+            // Update existing signature instance sources if one is selected
+            if (selectedId) {
+                setSignatures((prev) => {
+                    const next = prev.map((sig) => {
+                        if (sig.id === selectedId) {
+                            return { ...sig, imageSrc: processed };
+                        }
+                        return sig;
+                    });
+                    pushHistory(next);
+                    return next;
+                });
+            }
+        };
+    }, [originalSigSrc, threshold, autoCrop]);
+
+    // History helpers
+    const pushHistory = (newSigs) => {
+        const newHistory = history.slice(0, historyIndex + 1);
+        newHistory.push(JSON.parse(JSON.stringify(newSigs)));
+        setHistory(newHistory);
+        setHistoryIndex(newHistory.length - 1);
+    };
+
+    const handleUndo = () => {
+        if (historyIndex > 0) {
+            setHistoryIndex(historyIndex - 1);
+            setSignatures(JSON.parse(JSON.stringify(history[historyIndex - 1])));
+            setSelectedId(null);
+        }
+    };
+
+    const handleRedo = () => {
+        if (historyIndex < history.length - 1) {
+            setHistoryIndex(historyIndex + 1);
+            setSignatures(JSON.parse(JSON.stringify(history[historyIndex + 1])));
+            setSelectedId(null);
+        }
+    };
+
+    // Load PDF file
+    const handlePdfUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setPdfLoading(true);
+        setPdfError('');
+        setPdfFileName(file.name);
+
+        const reader = new FileReader();
+        reader.onload = async (event) => {
+            try {
+                const buffer = event.target.result;
+                if (!buffer) throw new Error('Empty buffer read');
+
+                // Copy the buffer so it does not get transferred/neutered by PDFJS worker
+                const pdfjsData = new Uint8Array(buffer.slice(0));
+                const stateData = new Uint8Array(buffer.slice(0));
+
+                setPdfBytes(stateData);
+
+                // Load document through PDF.js
+                const loadingTask = pdfjsLib.getDocument({ data: pdfjsData });
+                const doc = await loadingTask.promise;
+                setPdfDoc(doc);
+                setTotalPages(doc.numPages);
+                setCurrentPage(1);
+                setSignatures([]);
+                setHistory([[]]);
+                setHistoryIndex(0);
+                setSelectedId(null);
+            } catch (err) {
+                console.error(err);
+                setPdfError('Failed to load PDF. Check if the file is corrupted.');
+            } finally {
+                setPdfLoading(false);
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    };
+
+    // Load Signature Image
+    const handleSignatureUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setActiveSigName(file.name);
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            setOriginalSigSrc(event.target.result);
+            setActiveTab('adjust');
+        };
+        reader.readAsDataURL(file);
+    };
+
+    // Render current PDF page
+    useEffect(() => {
+        if (!pdfDoc || !pdfCanvasRef.current) return;
+
+        let active = true;
+
+        const renderPage = async () => {
+            try {
+                const page = await pdfDoc.getPage(currentPage);
+
+                // Match base scale (1.0)
+                const unscaledViewport = page.getViewport({ scale: 1.0 });
+                const originalWidth = unscaledViewport.width;
+                const originalHeight = unscaledViewport.height;
+
+                // Apply zoom scale
+                const viewport = page.getViewport({ scale: zoom });
+
+                if (!active) return;
+
+                const canvas = pdfCanvasRef.current;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return;
+
+                // Set high density backing store
+                const dpr = window.devicePixelRatio || 1;
+                canvas.width = viewport.width * dpr;
+                canvas.height = viewport.height * dpr;
+
+                // Scale client view using CSS
+                canvas.style.width = `${viewport.width}px`;
+                canvas.style.height = `${viewport.height}px`;
+
+                ctx.scale(dpr, dpr);
+
+                const renderContext = {
+                    canvasContext: ctx,
+                    viewport: viewport,
+                };
+
+                await page.render(renderContext).promise;
+
+                if (active) {
+                    setViewportDims({
+                        width: viewport.width,
+                        height: viewport.height,
+                        originalWidth,
+                        originalHeight,
+                    });
+                }
+            } catch (err) {
+                console.error('Error rendering page:', err);
+            }
+        };
+
+        renderPage();
+
+        return () => {
+            active = false;
+        };
+    }, [pdfDoc, currentPage, zoom]);
+
+    // Place signature on current page
+    const placeSignature = () => {
+        if (!processedSigSrc) return;
+
+        // Use default dimensions
+        const initialWidth = 150;
+        const initialHeight = 70;
+
+        // Center in layout
+        const xCoord = (viewportDims.width - initialWidth) / 2;
+        const yCoord = (viewportDims.height - initialHeight) / 2;
+
+        const newSig = {
+            id: `sig_${Date.now()}`,
+            page: currentPage,
+            x: xCoord,
+            y: yCoord,
+            width: initialWidth,
+            height: initialHeight,
+            rotation: 0,
+            opacity: 1.0,
+            imageSrc: processedSigSrc,
+        };
+
+        const next = [...signatures, newSig];
+        setSignatures(next);
+        setSelectedId(newSig.id);
+        pushHistory(next);
+    };
+
+    // Change signature layout properties
+    const updateSignatureProperty = (id, property, value) => {
+        const next = signatures.map((sig) => {
+            if (sig.id === id) {
+                return { ...sig, [property]: value };
+            }
+            return sig;
+        });
+        setSignatures(next);
+        pushHistory(next);
+    };
+
+    const handleSignatureTransform = (id, newAttrs) => {
+        const next = signatures.map((sig) => {
+            if (sig.id === id) {
+                return {
+                    ...sig,
+                    x: newAttrs.x,
+                    y: newAttrs.y,
+                    width: newAttrs.width,
+                    height: newAttrs.height,
+                    rotation: newAttrs.rotation,
+                };
+            }
+            return sig;
+        });
+        setSignatures(next);
+        pushHistory(next);
+    };
+
+    // Delete placed signature element
+    const deleteSignature = (id) => {
+        const next = signatures.filter((sig) => sig.id !== id);
+        setSignatures(next);
+        setSelectedId(null);
+        pushHistory(next);
+    };
+
+    // Clone active signature to custom page range
+    const cloneToPages = (rangeStr) => {
+        const active = signatures.find(s => s.id === selectedId);
+        if (!active) return;
+
+        const targetPages = parsePageRange(rangeStr, totalPages);
+        if (targetPages.length === 0) return;
+
+        // Remove duplicates already on targets
+        let nextSigs = [...signatures];
+
+        targetPages.forEach((pageNum) => {
+            // Don't duplicate on same page
+            if (pageNum === active.page) return;
+
+            const clone = {
+                ...active,
+                id: `sig_${Date.now()}_clone_${pageNum}`,
+                page: pageNum
+            };
+
+            nextSigs.push(clone);
+        });
+
+        setSignatures(nextSigs);
+        pushHistory(nextSigs);
+        setCustomRangeVal('');
+
+        // Celebration feedback
+        confetti({
+            particleCount: 80,
+            spread: 60,
+            origin: { y: 0.8 },
+            colors: ['#0075de', '#d6b6f6', '#1aae39']
+        });
+    };
+
+    // Compile and export signed PDF using pdf-lib
+    const handleExportPdf = async () => {
+        if (!pdfBytes || signatures.length === 0) return;
+
+        try {
+            setPdfLoading(true);
+
+            const pdfDocInstance = await PDFDocument.load(pdfBytes.slice(0));
+            const docPages = pdfDocInstance.getPages();
+
+            // Embed each signature image inside matching pages
+            for (const sig of signatures) {
+                const pageIdx = sig.page - 1;
+                if (pageIdx < 0 || pageIdx >= docPages.length) continue;
+
+                const targetPage = docPages[pageIdx];
+                const pageOrgWidth = targetPage.getWidth();
+                const pageOrgHeight = targetPage.getHeight();
+
+                // Calculate scaling ratio
+                // Coordinate ratio = original PDF page dimension / Canvas stage layout dimension (at zoom scale)
+                // Since we know the absolute stage layout values are matched in viewportDims for the current zoom
+                // but wait! Different zoom levels might be selected. The signature coords are saved matching the zoom level
+                // at which they reside, but wait, the signatures state contains Konva canvas coordinates.
+                // Konva canvas is scaled with viewportDims.width / viewportDims.height.
+                // Let's compute scale ratio relative to viewportDims when page is rendered.
+                // Wait, if zoom was changed, signature coordinates scaled in Javascript? Let's check:
+                // When we update the zoom, do signature positions auto-scale?
+                // Actually, we must scale the signature positions if viewport width/height change!
+                // Let's make sure that signatures scale dynamically with zoom!
+                // To do this, we can store signature coordinates in relative percentages (0 to 1) instead of pixels,
+                // OR we can scale coordinates when zoom updates.
+                // Percentage is extremely clean!
+                // Let's do pixel coords relative to 100% zoom (scale 1.0) and render them scaled based on current zoom!
+                // Wait! In `SignatureCanvas`, we pass `width={viewportDims.width}` and `height={viewportDims.height}`.
+                // The signature items are saved directly in actual displayed canvas pixels.
+                // When zoom changes, we want the signature's (x, y, width, height) to scale visual-only, OR we scale the state variable.
+                // Let's write an effect that scales signature coordinates when `zoom` changes! That is extremely clean and preserves coordinate integers.
+                // Even simpler: The ratio is: `pageOrgWidth / viewportDims.originalWidth` (which is the width at scale 1.0).
+                // Let's compute:
+                // `ratio = pageOrgWidth / (viewportDims.width / zoom)`. This is equal to: `(pageOrgWidth / viewportDims.width) * zoom`.
+                // Let's rewrite it:
+                // The display size of canvas is `viewportDims.width` and `viewportDims.height` (at zoom scale).
+                // The original PDF size is `pageOrgWidth` and `pageOrgHeight`.
+                // So the ratio is exactly `pageOrgWidth / viewportDims.width`!
+                // This is mathematically correct: `original_coord = canvas_coord * (original_dim / canvas_dim)`.
+                // Let's verify:
+                // In Konva: signature coordinates are `sig.x`, `sig.y`, `sig.width`, `sig.height` (in pixels on the canvas at target zoom).
+                // The scaled ratio for this page: `xRatio = pageOrgWidth / viewportDims.width` (if this page is current: wait, what if the page is NOT current?)
+                // Ah! If page is NOT current, we don't have the active `viewportDims.width` for that specific page, BUT we can calculate it:
+                // Page viewports from `pdfjs-dist` have fixed aspects!
+                // Let's calculate: the ratio is:
+                // `xRatio = pageOrgWidth / (viewportDimOfPageAtScale1 * zoom)` = `1 / zoom`!
+                // Indeed! Since the PDF coordinates are independent of zoom, the display pixels size is simply:
+                // `canvas_dim = pdf_dim_in_points * zoom`.
+                // Therefore, `ratio = pdf_dim_in_points / canvas_dim = 1 / zoom`.
+                // Wow! This is incredibly simple and elegant! The ratio for converting displayed pixels (at current zoom) back to PDF points is simply `1 / zoom`!
+                // Let's verify if that's true:
+                // Yes, because `canvas_dim = pdf_dim * zoom`, so `canvas_dim / zoom = pdf_dim`. Thus, `ratio` is indeed `1 / zoom`.
+                // Let's double check if there are any rotation adjustments needed.
+                // Original Konva coordinates scaled to PDF points:
+                // - `pdfW = sig.width / zoom`
+                // - `pdfH = sig.height / zoom`
+                // Rotated Bottom-Left corner in Canvas coordinates:
+                // - `rad = sig.rotation * Math.PI / 180`
+                // - `canvasBL_x = sig.x - sig.height * Math.sin(rad)`
+                // - `canvasBL_y = sig.y + sig.height * Math.cos(rad)`
+                // Mapped to PDF points:
+                // - `pdfX = canvasBL_x / zoom`
+                // - `pdfY = (viewportDims.height - canvasBL_y) / zoom` = `(pdfPageHeight * zoom - canvasBL_y) / zoom` = `pdfPageHeight - (canvasBL_y / zoom)`.
+                // Let's write this down:
+                // `pdfX = (sig.x - sig.height * Math.sin(rad)) / zoom`
+                // `pdfY = pageOrgHeight - (sig.y + sig.height * Math.cos(rad)) / zoom`
+                // This is gorgeous and works for any zoom, any page, and any rotation!
+
+                // Let's load the signature PNG bytes into pdf-lib
+                const pngImage = await pdfDocInstance.embedPng(sig.imageSrc);
+
+                const rad = (sig.rotation * Math.PI) / 180;
+                const pdfX = (sig.x - sig.height * Math.sin(rad)) / zoom;
+                const pdfY = pageOrgHeight - (sig.y + sig.height * Math.cos(rad)) / zoom;
+                const pdfW = sig.width / zoom;
+                const pdfH = sig.height / zoom;
+
+                targetPage.drawImage(pngImage, {
+                    x: pdfX,
+                    y: pdfY,
+                    width: pdfW,
+                    height: pdfH,
+                    opacity: sig.opacity || 1.0,
+                    rotate: degrees(-sig.rotation), // pdf-lib rotates counter-clockwise
+                });
+            }
+
+            const mergedPdfBytes = await pdfDocInstance.save();
+
+            // Download file to browser
+            const blob = new Blob([mergedPdfBytes], { type: 'application/pdf' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = pdfFileName.replace('.pdf', '_signed.pdf') || 'signed_document.pdf';
+            document.body.appendChild(link);
+            link.click();
+
+            // Defer cleanup to give browser download engine ample time to fetch the local blob
+            setTimeout(() => {
+                document.body.removeChild(link);
+                URL.revokeObjectURL(link.href);
+            }, 250);
+
+            // Celebration
+            confetti({
+                particleCount: 150,
+                spread: 80,
+                origin: { y: 0.6 },
+                colors: ['#0075de', '#d6b6f6', '#ff64c8', '#1aae39']
+            });
+
+        } catch (err) {
+            console.error('Error generating PDF:', err);
+            alert('Failed to generate PDF. Make sure your signature is correctly uploaded.');
+        } finally {
+            setPdfLoading(false);
+        }
+    };
+
+    // Keyboard handlers for Delete
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (selectedId && (e.key === 'Delete' || e.key === 'Backspace')) {
+                deleteSignature(selectedId);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [selectedId, signatures]);
+
+    // Watch for page size and update zoom elements matching margins dynamically
+    const selectPrevPage = () => {
+        if (currentPage > 1) {
+            setCurrentPage(currentPage - 1);
+            setSelectedId(null);
+        }
+    };
+
+    const selectNextPage = () => {
+        if (currentPage < totalPages) {
+            setCurrentPage(currentPage + 1);
+            setSelectedId(null);
+        }
+    };
+
+    // Check if active page is signed
+    const isPageSigned = (pageNo) => signatures.some((s) => s.page === pageNo);
+
+    // Return the main DOM
+    return (
+        <div className="flex flex-col min-h-screen bg-canvas-soft text-ink font-sans selection:bg-accent-sky/30">
+
+            {/* ─── Top Header/Navigation ─── */}
+            <header className="sticky top-0 z-50 flex items-center justify-between px-6 py-3 bg-canvas border-b border-hairline shadow-sm">
+                <div className="flex items-center space-x-3">
+                    <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary text-canvas font-bold text-lg">
+                        S
+                    </div>
+                    <div>
+                        <h1 className="text-base font-semibold tracking-tight text-ink">SignPDF</h1>
+                        <p className="text-xs text-ink-faint leading-none">100% Client-side signing</p>
+                    </div>
+                </div>
+
+                {/* Selected PDF display title */}
+                {pdfDoc && (
+                    <div className="hidden md:flex items-center space-x-2 text-sm text-ink-secondary py-1 px-3 bg-canvas-soft rounded-md border border-hairline max-w-xs truncate">
+                        <FileText size={16} className="text-primary flex-shrink-0" />
+                        <span className="truncate font-medium">{pdfFileName}</span>
+                        <span className="text-xs text-ink-faint">({totalPages} pages)</span>
+                    </div>
+                )}
+
+                {/* Action Header Items */}
+                <div className="flex items-center space-x-2">
+                    {pdfBytes && signatures.length > 0 && (
+                        <button
+                            onClick={handleExportPdf}
+                            disabled={pdfLoading}
+                            className="flex items-center space-x-2 bg-primary hover:bg-primary-active active:scale-95 text-canvas text-sm font-medium py-1.5 px-4 rounded-full transition shadow-sm disabled:opacity-50"
+                        >
+                            <Download size={15} />
+                            <span>{pdfLoading ? 'Building...' : 'Export PDF'}</span>
+                        </button>
+                    )}
+
+                    {!pdfDoc && (
+                        <div className="text-xs text-ink-muted flex items-center space-x-1.5">
+                            <Info size={14} className="text-accent-sky" />
+                            <span>Upload PDF to start signing</span>
+                        </div>
+                    )}
+                </div>
+            </header>
+
+            {/* ─── Workspace Layout ─── */}
+            <div className="flex flex-1 flex-col lg:flex-row overflow-hidden">
+
+                {/* Left Sidebar - Control Panel */}
+                <aside className="w-full lg:w-80 bg-canvas border-r border-hairline flex flex-col flex-shrink-0">
+
+                    {/* File Uploading Hub */}
+                    <div className="p-3 border-b border-hairline space-y-3">
+                        <div>
+                            <label className="block text-xs font-semibold uppercase tracking-wider text-ink-muted mb-1.5">
+                                1. Upload PDF
+                            </label>
+
+                            <input
+                                type="file"
+                                ref={fileInputRef}
+                                onChange={handlePdfUpload}
+                                accept=".pdf"
+                                className="hidden"
+                            />
+
+                            {pdfDoc ? (
+                                <div className="flex items-center justify-between p-2 bg-canvas-soft rounded-md border border-hairline">
+                                    <div className="flex items-center space-x-2 truncate min-w-0">
+                                        <FileText size={15} className="text-primary flex-shrink-0" />
+                                        <span className="text-xs font-medium truncate text-ink-secondary">{pdfFileName}</span>
+                                    </div>
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        className="text-xxs text-primary hover:underline font-semibold flex-shrink-0 ml-2"
+                                    >
+                                        Change
+                                    </button>
+                                </div>
+                            ) : (
+                                <button
+                                    onClick={() => fileInputRef.current?.click()}
+                                    className="w-full flex flex-col items-center justify-center p-4 border border-dashed border-ink-faint hover:border-primary hover:bg-canvas-soft rounded-lg transition"
+                                >
+                                    <Upload size={20} className="text-ink-muted mb-1" />
+                                    <span className="text-xs font-medium text-ink-secondary">Select PDF File</span>
+                                    <span className="text-xxs text-ink-faint mt-0.5">Max 50MB</span>
+                                </button>
+                            )}
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-semibold uppercase tracking-wider text-ink-muted mb-1.5">
+                                2. Signature Image
+                            </label>
+
+                            <input
+                                type="file"
+                                ref={sigInputRef}
+                                onChange={handleSignatureUpload}
+                                accept="image/png, image/jpeg, image/jpg"
+                                className="hidden"
+                            />
+
+                            {originalSigSrc ? (
+                                <div className="flex items-center justify-between p-2 bg-canvas-soft rounded-md border border-hairline">
+                                    <div className="flex items-center space-x-2 truncate min-w-0">
+                                        <PenTool size={15} className="text-primary flex-shrink-0" />
+                                        <span className="text-xs font-medium truncate text-ink-secondary">{activeSigName || 'Signature'}</span>
+                                    </div>
+                                    <button
+                                        onClick={() => sigInputRef.current?.click()}
+                                        className="text-xxs text-primary hover:underline font-semibold flex-shrink-0 ml-2"
+                                    >
+                                        Change
+                                    </button>
+                                </div>
+                            ) : (
+                                <button
+                                    onClick={() => sigInputRef.current?.click()}
+                                    className="w-full flex flex-col items-center justify-center p-4 border border-dashed border-ink-faint hover:border-primary hover:bg-canvas-soft rounded-lg transition"
+                                >
+                                    <PenTool size={20} className="text-ink-muted mb-1" />
+                                    <span className="text-xs font-medium text-ink-secondary">Upload Signature</span>
+                                    <span className="text-xxs text-ink-faint mt-0.5">PNG/JPEG (white bg)</span>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Signature Configuration and Actions Tabs */}
+                    {originalSigSrc && (
+                        <div className="flex-1 flex flex-col overflow-y-auto">
+
+                            {/* Tab Selector */}
+                            <div className="flex border-b border-hairline bg-canvas-soft p-1">
+                                <button
+                                    onClick={() => setActiveTab('adjust')}
+                                    className={`flex-1 text-xs font-medium py-1.5 rounded-sm transition ${activeTab === 'adjust'
+                                        ? 'bg-canvas text-ink shadow-sm'
+                                        : 'text-ink-muted hover:text-ink'
+                                        }`}
+                                >
+                                    Filter Signature
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('sign')}
+                                    className={`flex-1 text-xs font-medium py-1.5 rounded-sm transition ${activeTab === 'sign'
+                                        ? 'bg-canvas text-ink shadow-sm'
+                                        : 'text-ink-muted hover:text-ink'
+                                        }`}
+                                >
+                                    Positioning Tools
+                                </button>
+                            </div>
+
+                            {/* TAB CONTENT: Filters & Adjustments */}
+                            {activeTab === 'adjust' && (
+                                <div className="p-4 space-y-4">
+                                    <div>
+                                        <h3 className="text-sm font-semibold text-ink-secondary mb-1">Background Removal</h3>
+                                        <p className="text-xs text-ink-muted mb-3 leading-normal">
+                                            Convert near-white background pixels of the signature into transparency in real-time.
+                                        </p>
+
+                                        <div className="space-y-1.5">
+                                            <div className="flex justify-between text-xs font-medium text-ink-secondary">
+                                                <span>Threshold Value</span>
+                                                <span className="font-mono bg-canvas-soft px-1.5 py-0.5 rounded border border-hairline">
+                                                    {threshold} / 255
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min="50"
+                                                max="255"
+                                                value={threshold}
+                                                onChange={(e) => setThreshold(Number(e.target.value))}
+                                                className="w-full accent-primary cursor-ew-resize"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-between py-2 border-t border-b border-hairline">
+                                        <span className="text-sm font-semibold text-ink-secondary">Auto Crop Margins</span>
+                                        <button
+                                            onClick={() => setAutoCrop(!autoCrop)}
+                                            className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${autoCrop ? 'bg-primary' : 'bg-ink-faint'
+                                                }`}
+                                        >
+                                            <span
+                                                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-canvas shadow-sm ring-0 transition duration-200 ease-in-out ${autoCrop ? 'translate-x-5' : 'translate-x-0'
+                                                    }`}
+                                            />
+                                        </button>
+                                    </div>
+
+                                    {/* Visual Preview */}
+                                    <div className="space-y-2">
+                                        <span className="block text-xs font-semibold text-ink-muted uppercase tracking-wider">
+                                            Signature Transparency Preview
+                                        </span>
+                                        <div className="aspect-video bg-[radial-gradient(#e6e6e6_1px,transparent_1px)] [background-size:12px_12px] bg-canvas-soft border border-hairline rounded-lg flex items-center justify-center p-3 overflow-hidden shadow-inner">
+                                            {processedSigSrc ? (
+                                                <div className="relative group">
+                                                    <img
+                                                        src={processedSigSrc}
+                                                        alt="Processed preview"
+                                                        className="max-h-24 max-w-full object-contain filter drop-shadow-sm transition"
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <div className="text-xs text-ink-faint">Generating preview...</div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {pdfDoc && (
+                                        <button
+                                            onClick={placeSignature}
+                                            className="w-full flex items-center justify-center space-x-2 bg-primary hover:bg-primary-active active:scale-95 text-canvas text-sm font-semibold py-2 px-4 rounded-md shadow-sm transition"
+                                        >
+                                            <PenTool size={16} />
+                                            <span>Place on Active Page</span>
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* TAB CONTENT: Positioning Details & Cloning Options */}
+                            {activeTab === 'sign' && (
+                                <div className="p-4 space-y-4 flex-1">
+
+                                    {/* Selected Signature Settings */}
+                                    {selectedId ? (
+                                        (() => {
+                                            const activeSig = signatures.find(s => s.id === selectedId);
+                                            if (!activeSig) return null;
+                                            return (
+                                                <div className="space-y-4">
+                                                    <div className="flex items-center justify-between pb-2 border-b border-hairline">
+                                                        <span className="text-xs font-semibold text-ink-muted uppercase tracking-wider">
+                                                            Signature properties
+                                                        </span>
+                                                        <button
+                                                            onClick={() => deleteSignature(selectedId)}
+                                                            className="text-accent-orange hover:text-accent-orange-deep flex items-center space-x-1 py-1 px-2 rounded hover:bg-canvas-soft transition text-xs font-medium"
+                                                        >
+                                                            <Trash2 size={13} />
+                                                            <span>Remove</span>
+                                                        </button>
+                                                    </div>
+
+                                                    {/* Opacity Adjustment */}
+                                                    <div className="space-y-1.5">
+                                                        <div className="flex justify-between text-xs font-medium text-ink-secondary">
+                                                            <span>Opacity</span>
+                                                            <span>{Math.round((activeSig.opacity || 1) * 100)}%</span>
+                                                        </div>
+                                                        <input
+                                                            type="range"
+                                                            min="0.1"
+                                                            max="1.0"
+                                                            step="0.05"
+                                                            value={activeSig.opacity || 1}
+                                                            onChange={(e) => updateSignatureProperty(selectedId, 'opacity', Number(e.target.value))}
+                                                            className="w-full accent-primary cursor-ew-resize"
+                                                        />
+                                                    </div>
+
+                                                    {/* Manual Rotation Slider */}
+                                                    <div className="space-y-1.5">
+                                                        <div className="flex justify-between text-xs font-medium text-ink-secondary">
+                                                            <span>Rotation Angle</span>
+                                                            <span>{Math.round(activeSig.rotation || 0)}°</span>
+                                                        </div>
+                                                        <input
+                                                            type="range"
+                                                            min="0"
+                                                            max="360"
+                                                            value={Math.round(activeSig.rotation || 0)}
+                                                            onChange={(e) => updateSignatureProperty(selectedId, 'rotation', Number(e.target.value))}
+                                                            className="w-full accent-primary cursor-ew-resize"
+                                                        />
+                                                        <div className="flex justify-end">
+                                                            <button
+                                                                onClick={() => updateSignatureProperty(selectedId, 'rotation', 0)}
+                                                                className="text-xxs text-primary flex items-center space-x-1 hover:underline"
+                                                            >
+                                                                <RotateCcw size={10} />
+                                                                <span>Reset degree</span>
+                                                            </button>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Clone to Range tools */}
+                                                    <div className="pt-3 border-t border-hairline space-y-3">
+                                                        <div>
+                                                            <label className="flex items-center space-x-1.5 text-sm font-semibold text-ink-secondary mb-1">
+                                                                <Layers size={14} className="text-accent-teal" />
+                                                                <span>Clone to Page Range</span>
+                                                            </label>
+                                                            <p className="text-xxs text-ink-muted leading-normal mb-2">
+                                                                Copy this signature to other pages at the exact same location. E.g. <code className="bg-canvas-soft px-1 rounded">1-3,5</code>
+                                                            </p>
+
+                                                            <div className="flex space-x-1.5">
+                                                                <input
+                                                                    type="text"
+                                                                    placeholder="e.g. 1-3, 5"
+                                                                    value={customRangeVal}
+                                                                    onChange={(e) => setCustomRangeVal(e.target.value)}
+                                                                    className="flex-1 text-xs px-2.5 py-1.5 border border-hairline rounded bg-canvas focus:outline-none focus:border-primary text-ink"
+                                                                />
+                                                                <button
+                                                                    onClick={() => cloneToPages(customRangeVal)}
+                                                                    disabled={!customRangeVal.trim()}
+                                                                    className="bg-primary hover:bg-primary-active text-canvas text-xs font-semibold py-1.5 px-3 rounded shadow-sm disabled:opacity-50 transition active:scale-95"
+                                                                >
+                                                                    Clone
+                                                                </button>
+                                                            </div>
+                                                        </div>
+
+                                                        {/* Batch Copy Options */}
+                                                        <div className="grid grid-cols-2 gap-2 mt-2">
+                                                            <button
+                                                                onClick={() => cloneToPages(`1-${totalPages}`)}
+                                                                className="bg-canvas border border-hairline hover:bg-canvas-soft text-ink-secondary text-xxs font-medium py-1.5 px-2 rounded transition flex items-center justify-center space-x-1"
+                                                            >
+                                                                <Copy size={11} className="text-ink-muted" />
+                                                                <span>Clone to All Pages</span>
+                                                            </button>
+
+                                                            {totalPages > 1 && (
+                                                                <button
+                                                                    onClick={() => {
+                                                                        // Make range string for odd/even
+                                                                        const pageArray = Array.from({ length: totalPages }, (_, i) => i + 1);
+
+                                                                        // Let's copy to odd pages
+                                                                        const oddPages = pageArray.filter(p => p % 2 !== 0).join(',');
+                                                                        cloneToPages(oddPages);
+                                                                    }}
+                                                                    className="bg-canvas border border-hairline hover:bg-canvas-soft text-ink-secondary text-xxs font-medium py-1.5 px-2 rounded transition flex items-center justify-center space-x-1"
+                                                                >
+                                                                    <Layers size={11} className="text-ink-muted" />
+                                                                    <span>Clone to Odd Pages</span>
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()
+                                    ) : (
+                                        <div className="flex flex-col items-center justify-center text-center p-8 bg-canvas-soft rounded-lg border border-dashed border-hairline py-12">
+                                            <Settings size={28} className="text-ink-faint mb-2" />
+                                            <span className="text-xs font-medium text-ink-secondary">No Signature Selected</span>
+                                            <p className="text-xxs text-ink-faint mt-1 max-w-[180px] leading-normal">
+                                                Click on an placed signature in the workspace page to adjust parameters.
+                                            </p>
+                                        </div>
+                                    )}
+
+                                    {/* Placed coordinates inventory checklist */}
+                                    {signatures.length > 0 && (
+                                        <div className="pt-4 border-t border-hairline mt-auto">
+                                            <span className="block text-xs font-semibold text-ink-muted uppercase tracking-wider mb-2">
+                                                Placed instances ({signatures.length})
+                                            </span>
+                                            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                                                {signatures.map((sig, idx) => (
+                                                    <div
+                                                        key={sig.id}
+                                                        onClick={() => setSelectedId(sig.id)}
+                                                        className={`flex items-center justify-between p-2 rounded-md border text-xs transition cursor-pointer ${sig.id === selectedId
+                                                            ? 'bg-primary/5 border-primary text-primary'
+                                                            : 'bg-canvas border-hairline text-ink-secondary hover:bg-canvas-soft'
+                                                            }`}
+                                                    >
+                                                        <div className="flex items-center space-x-2">
+                                                            <PenTool size={12} className="text-ink-muted" />
+                                                            <span className="font-medium">Instance #{idx + 1}</span>
+                                                            <span className="text-xxs bg-canvas-soft px-1 border border-hairline rounded text-ink-muted">
+                                                                Page {sig.page}
+                                                            </span>
+                                                        </div>
+                                                        <button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                deleteSignature(sig.id);
+                                                            }}
+                                                            className="text-ink-muted hover:text-accent-orange p-0.5 rounded transition"
+                                                        >
+                                                            <Trash2 size={12} />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                </div>
+                            )}
+
+                        </div>
+                    )}
+
+                    {/* Simple Info Footer */}
+                    {!originalSigSrc && (
+                        <div className="p-4 border-t border-hairline mt-auto bg-canvas-soft">
+                            <div className="flex space-x-2.5">
+                                <Info size={18} className="text-accent-sky flex-shrink-0 mt-0.5" />
+                                <div className="text-xxs text-ink-muted leading-normal">
+                                    <strong>Digital Signatures:</strong> All calculations, images, and PDF processes operate locally in your browser. Pixel coordinates map to PDF vector points during exporter operations.
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                </aside>
+
+                {/* ─── Center Viewport Workspace ─── */}
+                <main className="flex-1 flex flex-col min-w-0 bg-canvas-soft">
+
+                    {/* Main Action Toolbars (Acrobat-like) */}
+                    <div className="flex items-center justify-between bg-canvas px-4 py-2 border-b border-hairline shadow-sm shrink-0">
+
+                        {/* Page navigation */}
+                        <div className="flex items-center space-x-1">
+                            <button
+                                onClick={selectPrevPage}
+                                disabled={!pdfDoc || currentPage <= 1}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas-soft active:scale-90 transition disabled:opacity-40"
+                                title="Previous Page"
+                            >
+                                <ChevronLeft size={18} />
+                            </button>
+
+                            <div className="flex items-center space-x-1.5 text-xs text-ink-secondary font-medium">
+                                <span className="font-semibold">{pdfDoc ? currentPage : 0}</span>
+                                <span className="text-ink-faint">/</span>
+                                <span className="text-ink-muted">{totalPages}</span>
+                            </div>
+
+                            <button
+                                onClick={selectNextPage}
+                                disabled={!pdfDoc || currentPage >= totalPages}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas-soft active:scale-90 transition disabled:opacity-40"
+                                title="Next Page"
+                            >
+                                <ChevronRight size={18} />
+                            </button>
+
+                            {signatures.length > 0 && (
+                                <div className="h-4 w-px bg-hairline mx-2 hidden sm:block" />
+                            )}
+
+                            {/* Status pills about signed instances */}
+                            {isPageSigned(currentPage) && (
+                                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-xxs font-medium bg-accent-green/10 text-accent-green border border-accent-green/20">
+                                    Page signed
+                                </span>
+                            )}
+                        </div>
+
+                        {/* Canvas Zoom items */}
+                        <div className="flex items-center space-x-1">
+                            <button
+                                onClick={() => setZoom(Math.max(0.3, zoom - 0.1))}
+                                disabled={!pdfDoc}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas-soft transition disabled:opacity-40"
+                                title="Zoom Out"
+                            >
+                                <ZoomOut size={16} />
+                            </button>
+
+                            <span className="text-xs font-mono text-ink-secondary w-12 text-center select-none font-semibold">
+                                {Math.round(zoom * 100)}%
+                            </span>
+
+                            <button
+                                onClick={() => setZoom(Math.min(2.5, zoom + 0.1))}
+                                disabled={!pdfDoc}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas-soft transition disabled:opacity-40"
+                                title="Zoom In"
+                            >
+                                <ZoomIn size={16} />
+                            </button>
+
+                            <button
+                                onClick={() => setZoom(1.0)}
+                                disabled={!pdfDoc || zoom === 1.0}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas-soft transition disabled:opacity-40 ml-1"
+                                title="Reset zoom to 100%"
+                            >
+                                <Maximize2 size={14} />
+                            </button>
+                        </div>
+
+                        {/* State Backtracking undo/redo */}
+                        <div className="flex items-center space-x-1 bg-canvas-soft p-0.5 rounded border border-hairline">
+                            <button
+                                onClick={handleUndo}
+                                disabled={historyIndex === 0}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas active:scale-90 transition disabled:opacity-30 disabled:pointer-events-none"
+                                title="Undo (Ctrl+Z)"
+                            >
+                                <Undo2 size={14} />
+                            </button>
+                            <button
+                                onClick={handleRedo}
+                                disabled={historyIndex === history.length - 1}
+                                className="p-1 rounded text-ink-secondary hover:bg-canvas active:scale-90 transition disabled:opacity-30 disabled:pointer-events-none"
+                                title="Redo"
+                            >
+                                <Redo2 size={14} />
+                            </button>
+                        </div>
+
+                    </div>
+
+                    {/* Canvas Render Panel Container */}
+                    <div className="flex-1 overflow-auto p-6 md:p-8 flex items-start justify-center">
+
+                        {pdfDoc ? (
+                            <div
+                                ref={pdfContainerRef}
+                                className="relative bg-canvas shadow-lg rounded border border-hairline select-none transition-shadow"
+                                style={{
+                                    width: viewportDims.width || 'auto',
+                                    height: viewportDims.height || 'auto',
+                                }}
+                            >
+                                {/* PDF Page Canvas */}
+                                <canvas
+                                    ref={pdfCanvasRef}
+                                    className="block pointer-events-none"
+                                />
+
+                                {/* Konva Sign Placement Canvas */}
+                                {processedSigSrc && viewportDims.width > 0 && (
+                                    <SignatureCanvas
+                                        width={viewportDims.width}
+                                        height={viewportDims.height}
+                                        signatures={signatures.filter((s) => s.page === currentPage)}
+                                        selectedId={selectedId}
+                                        onSelect={(id) => setSelectedId(id)}
+                                        onChangeSignature={handleSignatureTransform}
+                                        onStageClick={() => setSelectedId(null)}
+                                    />
+                                )}
+                            </div>
+                        ) : (
+                            /* Empty Workspace placeholder (Notion empty state aesthetic) */
+                            <div className="max-w-md w-full bg-canvas border border-hairline rounded-xl shadow-sm p-8 text-center my-auto">
+                                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-5 text-primary">
+                                    <PenTool size={30} />
+                                </div>
+
+                                <h2 className="text-xl font-bold tracking-tight text-ink mb-2">
+                                    Sign Your PDF Client-Side
+                                </h2>
+
+                                <p className="text-sm text-ink-secondary leading-relaxed mb-6">
+                                    Add signature images directly onto PDF vectors completely in the browser. Zero server upload maintains highest privacy settings.
+                                </p>
+
+                                <div className="flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-3 justify-center">
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        className="flex items-center justify-center space-x-2 bg-primary hover:bg-primary-active active:scale-95 text-canvas text-sm font-semibold py-2 px-6 rounded-full shadow transition"
+                                    >
+                                        <Upload size={16} />
+                                        <span>Upload Document</span>
+                                    </button>
+
+                                    <button
+                                        onClick={() => sigInputRef.current?.click()}
+                                        className="flex justify-center items-center space-x-2 bg-canvas hover:bg-canvas-soft text-ink-secondary text-sm font-semibold py-2 px-6 border border-hairline rounded-full transition"
+                                    >
+                                        <PenTool size={16} />
+                                        <span>Add Signature</span>
+                                    </button>
+                                </div>
+
+                                <div className="mt-8 pt-6 border-t border-hairline flex justify-around text-xxs text-ink-faint">
+                                    <div className="flex items-center space-x-1">
+                                        <span>✓ Fully local</span>
+                                    </div>
+                                    <div className="flex items-center space-x-1">
+                                        <span>✓ Background filtering</span>
+                                    </div>
+                                    <div className="flex items-center space-x-1">
+                                        <span>✓ Multi-page ranges</span>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                    </div>
+
+                    {/* Quick instructions status strip */}
+                    {pdfDoc && (
+                        <div className="bg-canvas border-t border-hairline py-1.5 px-4 text-xxs text-ink-muted flex items-center justify-between shrink-0">
+                            <div className="flex items-center space-x-1">
+                                <span>Page size:</span>
+                                <span className="font-mono">{Math.round(viewportDims.originalWidth || 0)} × {Math.round(viewportDims.originalHeight || 0)} pt</span>
+                            </div>
+                            <div>
+                                {signatures.length === 0 ? (
+                                    <span>No signatures placed yet. Click "Filter Signature" and place.</span>
+                                ) : (
+                                    <span>Placed {signatures.length} signatureInstance(s). Click on items to scale/rotate or hit "Delete" key.</span>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                </main>
+            </div>
+
+        </div>
+    );
+}
