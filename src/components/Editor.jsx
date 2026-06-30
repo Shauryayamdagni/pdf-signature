@@ -93,6 +93,7 @@ export default function Editor() {
     // UI state
     const [customRangeVal, setCustomRangeVal] = useState('');
     const [activeTab, setActiveTab] = useState('sign'); // 'sign' or 'adjust'
+    const [mobileView, setMobileView] = useState('controls'); // 'controls' or 'pdf'
 
     const pdfCanvasRef = useRef(null);
     const pdfContainerRef = useRef(null);
@@ -180,6 +181,19 @@ export default function Editor() {
                 setHistory([[]]);
                 setHistoryIndex(0);
                 setSelectedId(null);
+
+                // Auto zoom adjustment on load for mobile viewports
+                const firstPage = await doc.getPage(1);
+                const unscaledViewport = firstPage.getViewport({ scale: 1.0 });
+                const originalWidth = unscaledViewport.width;
+                if (window.innerWidth < 1024) {
+                    const padding = window.innerWidth < 640 ? 32 : 64;
+                    const calculatedZoom = Math.min(1.0, (window.innerWidth - padding) / originalWidth);
+                    setZoom(Math.max(0.3, calculatedZoom));
+                    setMobileView('pdf'); // Auto switch to PDF view once loaded
+                } else {
+                    setZoom(1.0);
+                }
             } catch (err) {
                 console.error(err);
                 setPdfError('Failed to load PDF. Check if the file is corrupted.');
@@ -528,7 +542,7 @@ export default function Editor() {
 
     // Return the main DOM
     return (
-        <div className="flex flex-col min-h-screen bg-canvas-soft text-ink font-sans selection:bg-accent-sky/30">
+        <div className="flex flex-col h-dvh bg-canvas-soft text-ink font-sans selection:bg-accent-sky/30 overflow-hidden">
 
             {/* ─── Top Header/Navigation ─── */}
             <header className="sticky top-0 z-50 flex items-center justify-between px-6 py-3 bg-canvas border-b border-hairline shadow-sm">
@@ -573,11 +587,43 @@ export default function Editor() {
                 </div>
             </header>
 
+            {/* Mobile Tab Switcher */}
+            <div className="lg:hidden flex border-b border-hairline bg-canvas p-1 flex-shrink-0">
+                <button
+                    onClick={() => setMobileView('controls')}
+                    className={`flex-1 text-xs font-semibold py-2 text-center rounded-md transition ${mobileView === 'controls'
+                        ? 'bg-canvas-soft text-primary font-bold border border-hairline'
+                        : 'text-ink-secondary hover:text-ink'
+                        }`}
+                >
+                    <Settings size={14} className="inline mr-1" />
+                    <span>Setup & Filter</span>
+                </button>
+                <button
+                    onClick={() => setMobileView('pdf')}
+                    className={`flex-1 text-xs font-semibold py-2 text-center rounded-md transition ${mobileView === 'pdf'
+                        ? 'bg-canvas-soft text-primary font-bold border border-hairline'
+                        : 'text-ink-secondary hover:text-ink'
+                        }`}
+                >
+                    <div className="flex items-center justify-center space-x-1.5">
+                        <FileText size={14} />
+                        <span>PDF View & Sign</span>
+                        {signatures.length > 0 && (
+                            <span className="bg-primary text-canvas text-xxs font-bold px-1.5 py-0.5 rounded-full scale-90">
+                                {signatures.length}
+                            </span>
+                        )}
+                    </div>
+                </button>
+            </div>
+
             {/* ─── Workspace Layout ─── */}
-            <div className="flex flex-1 flex-col lg:flex-row overflow-hidden">
+            <div className="flex flex-1 flex-col lg:flex-row overflow-hidden min-h-0">
 
                 {/* Left Sidebar - Control Panel */}
-                <aside className="w-full lg:w-80 bg-canvas border-r border-hairline flex flex-col flex-shrink-0">
+                <aside className={`w-full lg:w-80 bg-canvas border-r border-hairline flex-col flex-shrink-0 flex-1 lg:flex-none min-h-0 overflow-y-auto lg:overflow-y-visible ${mobileView === 'controls' ? 'flex' : 'hidden lg:flex'
+                    }`}>
 
                     {/* File Uploading Hub */}
                     <div className="p-3 border-b border-hairline space-y-3">
@@ -660,7 +706,7 @@ export default function Editor() {
 
                     {/* Signature Configuration and Actions Tabs */}
                     {originalSigSrc && (
-                        <div className="flex-1 flex flex-col overflow-y-auto">
+                        <div className="flex-1 flex flex-col lg:overflow-y-auto">
 
                             {/* Tab Selector */}
                             <div className="flex border-b border-hairline bg-canvas-soft p-1">
@@ -952,7 +998,8 @@ export default function Editor() {
                 </aside>
 
                 {/* ─── Center Viewport Workspace ─── */}
-                <main className="flex-1 flex flex-col min-w-0 bg-canvas-soft">
+                <main className={`flex-1 flex-col min-w-0 bg-canvas-soft min-h-0 relative ${mobileView === 'pdf' ? 'flex' : 'hidden lg:flex'
+                    }`}>
 
                     {/* Main Action Toolbars (Acrobat-like) */}
                     <div className="flex items-center justify-between bg-canvas px-4 py-2 border-b border-hairline shadow-sm shrink-0">
@@ -1052,12 +1099,12 @@ export default function Editor() {
                     </div>
 
                     {/* Canvas Render Panel Container */}
-                    <div className="flex-1 overflow-auto p-6 md:p-8 flex items-start justify-center">
+                    <div className={`flex-1 overflow-auto p-3 sm:p-6 md:p-8 relative ${pdfDoc ? 'block' : 'flex items-center justify-center'}`}>
 
                         {pdfDoc ? (
                             <div
                                 ref={pdfContainerRef}
-                                className="relative bg-canvas shadow-lg rounded border border-hairline select-none transition-shadow"
+                                className="relative bg-canvas shadow-lg rounded border border-hairline select-none transition-shadow mx-auto"
                                 style={{
                                     width: viewportDims.width || 'auto',
                                     height: viewportDims.height || 'auto',
@@ -1126,6 +1173,31 @@ export default function Editor() {
                                         <span>✓ Multi-page ranges</span>
                                     </div>
                                 </div>
+                            </div>
+                        )}
+
+                        {/* Floating Mobile Page Navigation */}
+                        {pdfDoc && (
+                            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 bg-canvas/90 backdrop-blur-md border border-hairline py-1.5 px-3 rounded-full shadow-lg flex items-center space-x-3 z-30 transition lg:hidden">
+                                <button
+                                    onClick={selectPrevPage}
+                                    disabled={currentPage <= 1}
+                                    className="p-1 rounded-full text-ink-secondary hover:bg-canvas-soft active:scale-95 disabled:opacity-30"
+                                    title="Previous Page"
+                                >
+                                    <ChevronLeft size={20} />
+                                </button>
+                                <span className="text-xs font-semibold text-ink-secondary tracking-tight select-none">
+                                    Page {currentPage} of {totalPages}
+                                </span>
+                                <button
+                                    onClick={selectNextPage}
+                                    disabled={currentPage >= totalPages}
+                                    className="p-1 rounded-full text-ink-secondary hover:bg-canvas-soft active:scale-95 disabled:opacity-30"
+                                    title="Next Page"
+                                >
+                                    <ChevronRight size={20} />
+                                </button>
                             </div>
                         )}
 
