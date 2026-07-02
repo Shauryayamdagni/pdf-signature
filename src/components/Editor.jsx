@@ -551,9 +551,7 @@ export default function Editor() {
             <header className="sticky top-0 z-50 flex items-center justify-between px-6 py-3 bg-canvas border-b border-hairline shadow-sm">
                 <div className="flex items-center space-x-3">
                     <a href="/" className="flex items-center space-x-3 hover:opacity-90 transition">
-                        <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary text-canvas font-bold text-lg select-none">
-                            S
-                        </div>
+                        <img src="/favicon.svg" alt="SignPDF Logo" className="w-8 h-8 object-contain" />
                         <div>
                             <h1 className="text-base font-semibold tracking-tight text-ink text-[15px]">SignPDF</h1>
                             <p className="text-[10px] text-ink-faint leading-none">onlinesignpdf.com</p>
