@@ -43,3 +43,11 @@ body {
     background-color: var(--color-canvas-soft);
     color: var(--color-ink);
 }
+
+@keyframes slider-flash {
+    0%, 100% { box-shadow: 0 0 0 0px rgba(0, 117, 222, 0.4); }
+    50% { box-shadow: 0 0 0 6px rgba(0, 117, 222, 0); }
+}
+.animate-slider-flash {
+    animation: slider-flash 1.5s infinite;
+}

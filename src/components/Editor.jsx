@@ -22,7 +22,8 @@ import {
     Copy,
     Layers,
     Menu,
-    X
+    X,
+    Sliders
 } from 'lucide-react';
 import SignatureCanvas from './SignatureCanvas';
 import { processSignatureImage } from '../utils/imageProcessor';
@@ -97,11 +98,14 @@ export default function Editor() {
     const [activeTab, setActiveTab] = useState('sign'); // 'sign' or 'adjust'
     const [mobileView, setMobileView] = useState('controls'); // 'controls' or 'pdf'
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
 
     const pdfCanvasRef = useRef(null);
     const pdfContainerRef = useRef(null);
     const fileInputRef = useRef(null);
     const sigInputRef = useRef(null);
+    const autoPlacePendingRef = useRef(false);
+    const runningRenderTaskRef = useRef(null);
 
     // Trigger processed signature update when threshold or autocrop adjusts
     useEffect(() => {
@@ -116,8 +120,10 @@ export default function Editor() {
             // Update existing signature instance sources if one is selected
             if (selectedId) {
                 setSignatures((prev) => {
+                    const target = prev.find(s => s.id === selectedId);
+                    const parentId = target ? (target.parentId || target.id) : selectedId;
                     const next = prev.map((sig) => {
-                        if (sig.id === selectedId) {
+                        if (sig.id === parentId || sig.parentId === parentId) {
                             return { ...sig, imageSrc: processed };
                         }
                         return sig;
@@ -126,8 +132,33 @@ export default function Editor() {
                     return next;
                 });
             }
+
+            // Auto-place signature on active page upon initial upload
+            if (autoPlacePendingRef.current) {
+                autoPlacePendingRef.current = false;
+                placeSignature(processed);
+            }
         };
     }, [originalSigSrc, threshold, autoCrop]);
+
+    // Sync signature coordinates and sizes dynamically when zoom scale adjustments occur
+    const prevZoomRef = useRef(zoom);
+    useEffect(() => {
+        const prevZoom = prevZoomRef.current;
+        if (prevZoom !== zoom && signatures.length > 0) {
+            const scale = zoom / prevZoom;
+            setSignatures((prev) =>
+                prev.map((sig) => ({
+                    ...sig,
+                    x: sig.x * scale,
+                    y: sig.y * scale,
+                    width: sig.width * scale,
+                    height: sig.height * scale,
+                }))
+            );
+        }
+        prevZoomRef.current = zoom;
+    }, [zoom, signatures.length]);
 
     // History helpers
     const pushHistory = (newSigs) => {
@@ -216,6 +247,7 @@ export default function Editor() {
         const reader = new FileReader();
         reader.onload = (event) => {
             setOriginalSigSrc(event.target.result);
+            autoPlacePendingRef.current = true;
             setActiveTab('adjust');
         };
         reader.readAsDataURL(file);
@@ -229,6 +261,12 @@ export default function Editor() {
 
         const renderPage = async () => {
             try {
+                // Cancel active renderer tasks if any are currently executing
+                if (runningRenderTaskRef.current) {
+                    runningRenderTaskRef.current.cancel();
+                    runningRenderTaskRef.current = null;
+                }
+
                 const page = await pdfDoc.getPage(currentPage);
 
                 // Match base scale (1.0)
@@ -261,7 +299,10 @@ export default function Editor() {
                     viewport: viewport,
                 };
 
-                await page.render(renderContext).promise;
+                const renderTask = page.render(renderContext);
+                runningRenderTaskRef.current = renderTask;
+
+                await renderTask.promise;
 
                 if (active) {
                     setViewportDims({
@@ -272,7 +313,11 @@ export default function Editor() {
                     });
                 }
             } catch (err) {
-                console.error('Error rendering page:', err);
+                if (err && err.name === 'RenderingCancelledException') {
+                    // Ignore standard rendering cancellation exceptions
+                    return;
+                }
+                console.error("Error rendering page:", err);
             }
         };
 
@@ -280,20 +325,41 @@ export default function Editor() {
 
         return () => {
             active = false;
+            if (runningRenderTaskRef.current) {
+                runningRenderTaskRef.current.cancel();
+            }
         };
     }, [pdfDoc, currentPage, zoom]);
 
     // Place signature on current page
-    const placeSignature = () => {
-        if (!processedSigSrc) return;
+    const placeSignature = (customSrc = null) => {
+        const srcToUse = (customSrc && typeof customSrc === 'string') ? customSrc : processedSigSrc;
+        if (!srcToUse) return;
 
         // Use default dimensions
         const initialWidth = 150;
         const initialHeight = 70;
 
-        // Center in layout
-        const xCoord = (viewportDims.width - initialWidth) / 2;
-        const yCoord = (viewportDims.height - initialHeight) / 2;
+        // Center relative to current visible scrolled viewport, defaulting to design canvas center
+        let xCoord = (viewportDims.width - initialWidth) / 2;
+        let yCoord = (viewportDims.height - initialHeight) / 2;
+
+        if (pdfContainerRef.current) {
+            const containerEl = pdfContainerRef.current;
+            const parentEl = containerEl.parentElement;
+            if (parentEl) {
+                const containerRect = parentEl.getBoundingClientRect();
+                const canvasRect = containerEl.getBoundingClientRect();
+                const screenCenterX = containerRect.left + containerRect.width / 2;
+                const screenCenterY = containerRect.top + containerRect.height / 2;
+                xCoord = screenCenterX - canvasRect.left - initialWidth / 2;
+                yCoord = screenCenterY - canvasRect.top - initialHeight / 2;
+            }
+        }
+
+        // Clamp to prevent placing signature off-canvas
+        xCoord = Math.max(0, Math.min(viewportDims.width - initialWidth, xCoord));
+        yCoord = Math.max(0, Math.min(viewportDims.height - initialHeight, yCoord));
 
         const newSig = {
             id: `sig_${Date.now()}`,
@@ -304,7 +370,7 @@ export default function Editor() {
             height: initialHeight,
             rotation: 0,
             opacity: 1.0,
-            imageSrc: processedSigSrc,
+            imageSrc: srcToUse,
         };
 
         const next = [...signatures, newSig];
@@ -314,9 +380,25 @@ export default function Editor() {
     };
 
     // Change signature layout properties
+    const getFamilyIds = (id) => {
+        const target = signatures.find(s => s.id === id);
+        if (!target) return [id];
+        const parentId = target.parentId || target.id;
+        return signatures
+            .filter(s => s.id === parentId || s.parentId === parentId)
+            .map(s => s.id);
+    };
+
     const updateSignatureProperty = (id, property, value) => {
+        const familyIds = getFamilyIds(id);
         const next = signatures.map((sig) => {
-            if (sig.id === id) {
+            if (familyIds.includes(sig.id)) {
+                if (property === 'x' || property === 'y') {
+                    if (sig.id === id) {
+                        return { ...sig, [property]: value };
+                    }
+                    return sig;
+                }
                 return { ...sig, [property]: value };
             }
             return sig;
@@ -326,12 +408,21 @@ export default function Editor() {
     };
 
     const handleSignatureTransform = (id, newAttrs) => {
+        const familyIds = getFamilyIds(id);
         const next = signatures.map((sig) => {
-            if (sig.id === id) {
+            if (familyIds.includes(sig.id)) {
+                if (sig.id === id) {
+                    return {
+                        ...sig,
+                        x: newAttrs.x,
+                        y: newAttrs.y,
+                        width: newAttrs.width,
+                        height: newAttrs.height,
+                        rotation: newAttrs.rotation,
+                    };
+                }
                 return {
                     ...sig,
-                    x: newAttrs.x,
-                    y: newAttrs.y,
                     width: newAttrs.width,
                     height: newAttrs.height,
                     rotation: newAttrs.rotation,
@@ -369,6 +460,7 @@ export default function Editor() {
             const clone = {
                 ...active,
                 id: `sig_${Date.now()}_clone_${pageNum}`,
+                parentId: active.id,
                 page: pageNum
             };
 
@@ -543,6 +635,11 @@ export default function Editor() {
     // Check if active page is signed
     const isPageSigned = (pageNo) => signatures.some((s) => s.page === pageNo);
 
+    // Helper constants for signature replication/cloning
+    const activeIdForClone = selectedId || (signatures.length > 0 ? signatures[0].id : null);
+    const activeSigForClone = signatures.find(s => s.id === activeIdForClone);
+    const isClonedAll = activeIdForClone && totalPages > 1 && signatures.some(s => s.parentId === activeIdForClone);
+
     // Return the main DOM
     return (
         <div className="flex flex-col h-dvh bg-canvas-soft text-ink font-sans selection:bg-accent-sky/30 overflow-hidden">
@@ -649,43 +746,35 @@ export default function Editor() {
                 </div>
             )}
 
-            {/* Mobile Tab Switcher */}
-            <div className="lg:hidden flex border-b border-hairline bg-canvas p-1 flex-shrink-0">
-                <button
-                    onClick={() => setMobileView('controls')}
-                    className={`flex-1 text-xs font-semibold py-2 text-center rounded-md transition ${mobileView === 'controls'
-                        ? 'bg-canvas-soft text-primary font-bold border border-hairline'
-                        : 'text-ink-secondary hover:text-ink'
-                        }`}
-                >
-                    <Settings size={14} className="inline mr-1" />
-                    <span>Setup & Filter</span>
-                </button>
-                <button
-                    onClick={() => setMobileView('pdf')}
-                    className={`flex-1 text-xs font-semibold py-2 text-center rounded-md transition ${mobileView === 'pdf'
-                        ? 'bg-canvas-soft text-primary font-bold border border-hairline'
-                        : 'text-ink-secondary hover:text-ink'
-                        }`}
-                >
-                    <div className="flex items-center justify-center space-x-1.5">
-                        <FileText size={14} />
-                        <span>PDF View & Sign</span>
-                        {signatures.length > 0 && (
-                            <span className="bg-primary text-canvas text-xxs font-bold px-1.5 py-0.5 rounded-full scale-90">
-                                {signatures.length}
-                            </span>
-                        )}
-                    </div>
-                </button>
-            </div>
+            {/* Mobile Backdrop Overlay for Bottom Sheet */}
+            {pdfDoc && mobileSheetOpen && (
+                <div
+                    className="lg:hidden fixed inset-0 bg-ink/20 backdrop-blur-[1px] z-40 transition-opacity"
+                    onClick={() => setMobileSheetOpen(false)}
+                />
+            )}
 
             {/* ─── Workspace Layout ─── */}
             <div className="flex flex-1 flex-col lg:flex-row overflow-hidden min-h-0">
 
                 {/* Left Sidebar - Control Panel */}
-                <aside className={`w-full lg:w-80 bg-canvas border-r border-hairline flex-col flex-shrink-0 flex-1 lg:flex-none min-h-0 overflow-y-auto lg:overflow-y-visible ${mobileView === 'controls' ? 'flex' : 'hidden lg:flex'
-                    }`}>
+                <aside className={`bg-canvas min-h-0 transition-transform duration-300 flex-col overflow-y-auto lg:overflow-y-visible
+                    ${pdfDoc
+                        ? `fixed inset-x-0 bottom-0 z-50 h-[70vh] w-full rounded-t-2xl border-t border-hairline shadow-2xl ${mobileSheetOpen ? 'translate-y-0' : 'translate-y-full'} lg:static lg:h-auto lg:w-80 lg:rounded-none lg:border-r lg:border-t-0 lg:shadow-none lg:z-auto lg:translate-y-0 lg:flex`
+                        : `hidden lg:flex lg:w-80 lg:border-r lg:border-hairline`
+                    }
+                `}>
+
+                    {/* Mobile Drawer Drag Handle Indicator */}
+                    {pdfDoc && (
+                        <div
+                            className="lg:hidden w-full flex flex-col items-center py-2.5 bg-canvas shrink-0 rounded-t-2xl select-none cursor-pointer border-b border-hairline/35"
+                            onClick={() => setMobileSheetOpen(false)}
+                        >
+                            <div className="w-10 h-1 bg-ink-muted/30 rounded-full" />
+                            <span className="text-[10px] text-ink-muted font-semibold mt-1">Tap to close settings</span>
+                        </div>
+                    )}
 
                     {/* File Uploading Hub */}
                     <div className="p-3 border-b border-hairline space-y-3">
@@ -1060,8 +1149,7 @@ export default function Editor() {
                 </aside>
 
                 {/* ─── Center Viewport Workspace ─── */}
-                <main className={`flex-1 flex-col min-w-0 bg-canvas-soft min-h-0 relative ${mobileView === 'pdf' ? 'flex' : 'hidden lg:flex'
-                    }`}>
+                <main className="flex-1 flex-col min-w-0 bg-canvas-soft min-h-0 relative flex">
 
                     {/* Main Action Toolbars (Acrobat-like) */}
                     <div className="flex items-center justify-between bg-canvas px-4 py-2 border-b border-hairline shadow-sm shrink-0">
@@ -1374,7 +1462,7 @@ export default function Editor() {
 
                         {/* Floating Mobile Page Navigation */}
                         {pdfDoc && (
-                            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 bg-canvas/90 backdrop-blur-md border border-hairline py-1.5 px-3 rounded-full shadow-lg flex items-center space-x-3 z-30 transition lg:hidden">
+                            <div className="absolute bottom-32 left-1/2 transform -translate-x-1/2 bg-canvas/90 backdrop-blur-md border border-hairline py-1.5 px-3 rounded-full shadow-lg flex items-center space-x-3 z-30 transition lg:hidden">
                                 <button
                                     onClick={selectPrevPage}
                                     disabled={currentPage <= 1}
@@ -1394,6 +1482,112 @@ export default function Editor() {
                                 >
                                     <ChevronRight size={20} />
                                 </button>
+                            </div>
+                        )}
+
+                        {/* Mobile Floating Bottom Action Bar */}
+                        {pdfDoc && (
+                            <div className="lg:hidden fixed bottom-4 inset-x-4 z-30 flex flex-col bg-canvas/95 backdrop-blur-md border border-hairline p-3 rounded-xl shadow-lg space-y-2.5">
+
+                                {/* Quick Controls Row (Threshold + Apply All) */}
+                                {originalSigSrc && (
+                                    <div className="flex items-center justify-between space-x-3 pb-2 border-b border-hairline/40">
+                                        {/* Threshold BG removal slider */}
+                                        <div className="flex-1 flex items-center space-x-2 min-w-0 p-1.5 rounded-lg border border-transparent animate-slider-flash bg-primary/5">
+                                            <Sliders size={14} className="text-primary shrink-0 animate-pulse" />
+                                            <span className="text-xxs text-ink-secondary font-semibold whitespace-nowrap shrink-0">Remove BG:</span>
+                                            <input
+                                                type="range"
+                                                min="50"
+                                                max="255"
+                                                value={threshold}
+                                                onChange={(e) => setThreshold(Number(e.target.value))}
+                                                className="flex-1 h-1 bg-ink-muted/20 rounded-lg appearance-none cursor-pointer accent-primary"
+                                            />
+                                        </div>
+
+                                        {/* Apply to all pages checkbox */}
+                                        <label className="flex items-center space-x-1.5 cursor-pointer shrink-0 select-none border-l border-hairline pl-3">
+                                            <input
+                                                type="checkbox"
+                                                id="mobile-clone-all-tick"
+                                                checked={!!isClonedAll}
+                                                disabled={!activeSigForClone || totalPages <= 1}
+                                                onChange={(e) => {
+                                                    if (!activeSigForClone) return;
+                                                    const checked = e.target.checked;
+                                                    if (checked) {
+                                                        const targetPages = Array.from({ length: totalPages }, (_, i) => i + 1);
+                                                        let nextSigs = [...signatures];
+                                                        targetPages.forEach((pageNum) => {
+                                                            if (pageNum === activeSigForClone.page) return;
+                                                            // Remove existing duplicates for this active signature parent on target page to prevent stacked overlays
+                                                            nextSigs = nextSigs.filter(s => !(s.page === pageNum && s.parentId === activeSigForClone.id));
+                                                            const clone = {
+                                                                ...activeSigForClone,
+                                                                id: `sig_${Date.now()}_clone_${pageNum}`,
+                                                                parentId: activeSigForClone.id,
+                                                                page: pageNum
+                                                            };
+                                                            nextSigs.push(clone);
+                                                        });
+                                                        setSignatures(nextSigs);
+                                                        pushHistory(nextSigs);
+                                                        confetti({
+                                                            particleCount: 50,
+                                                            spread: 60,
+                                                            origin: { y: 0.85 }
+                                                        });
+                                                    } else {
+                                                        const nextSigs = signatures.filter(s => s.parentId !== activeSigForClone.id);
+                                                        setSignatures(nextSigs);
+                                                        pushHistory(nextSigs);
+                                                    }
+                                                }}
+                                                className="rounded text-primary focus:ring-primary w-3.5 h-3.5 border-hairline disabled:opacity-30"
+                                            />
+                                            <span className="text-xxs font-semibold text-ink-secondary whitespace-nowrap">Apply All</span>
+                                        </label>
+                                    </div>
+                                )}
+
+                                {/* Main Actions Row */}
+                                <div className="flex items-center justify-between space-x-2">
+                                    <button
+                                        onClick={() => setMobileSheetOpen(!mobileSheetOpen)}
+                                        className={`flex flex-col items-center justify-center py-1.5 px-3 rounded-lg border text-xxs font-semibold transition flex-1 max-w-[85px]
+                                            ${mobileSheetOpen
+                                                ? 'bg-primary/5 border-primary/20 text-primary'
+                                                : 'bg-canvas border-hairline text-ink-secondary hover:bg-canvas-soft'
+                                            }
+                                        `}
+                                    >
+                                        <Sliders size={18} className="mb-0.5" />
+                                        <span>Settings</span>
+                                    </button>
+
+                                    <button
+                                        onClick={() => {
+                                            if (originalSigSrc) {
+                                                placeSignature();
+                                            } else {
+                                                sigInputRef.current?.click();
+                                            }
+                                        }}
+                                        className="flex-1 bg-canvas hover:bg-canvas-soft border border-hairline text-ink-secondary text-xxs font-semibold py-1.5 px-3 rounded-lg transition flex flex-col items-center justify-center font-sans"
+                                    >
+                                        <PenTool size={18} className="mb-0.5 text-primary" />
+                                        <span>{originalSigSrc ? 'Place on Active Page' : 'Add Signature'}</span>
+                                    </button>
+
+                                    <button
+                                        onClick={handleExportPdf}
+                                        className="flex-1 bg-primary hover:bg-primary-active text-canvas text-xxs font-semibold py-1.5 px-3 rounded-lg shadow-sm transition flex flex-col items-center justify-center active:scale-95"
+                                    >
+                                        <Download size={18} className="mb-0.5" />
+                                        <span>Download</span>
+                                    </button>
+                                </div>
                             </div>
                         )}
 

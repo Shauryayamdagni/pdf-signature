@@ -34,6 +34,16 @@ const SignatureElement = ({ shapeProps, isSelected, onSelect, onChange }) => {
         }
     }, [isSelected, shapeProps.imageSrc]); // Redraw when selection or src changes
 
+    // Redraw immediately when image loads to prevent blank screen race conditions
+    useEffect(() => {
+        if (image && shapeRef.current) {
+            const layer = shapeRef.current.getLayer();
+            if (layer) {
+                layer.batchDraw();
+            }
+        }
+    }, [image]);
+
     return (
         <React.Fragment>
             <KonvaImage
