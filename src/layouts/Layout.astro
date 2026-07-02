@@ -5,6 +5,16 @@ import '../styles/global.css';
 <!doctype html>
 <html lang="en">
 	<head>
+		<!-- Google tag (gtag.js) -->
+		<script async src="https://www.googletagmanager.com/gtag/js?id=G-REK95RBJRN"></script>
+		<script is:inline>
+			window.dataLayer = window.dataLayer || [];
+			function gtag(){dataLayer.push(arguments);}
+			gtag('js', new Date());
+
+			gtag('config', 'G-REK95RBJRN');
+		</script>
+
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -13,7 +23,22 @@ import '../styles/global.css';
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
 		<meta name="generator" content={Astro.generator} />
-		<title>SignPDF — Modern Client-Side PDF Signing</title>
+		<title>Online PDF Signature — Sign PDF Online Free & Digitally</title>
+		<meta name="description" content="Sign PDF document digitally with our online PDF signature tool. 100% free, client-side signature processing. No registration or account required. Sign PDF on iPhone, Android, and Desktop securely." />
+		<meta name="keywords" content="Online PDF Signature, sign pdf, sign pdf online, sign pdf online free, sign pdf free, sign pdf document digitally, online sign pdf, sign pdf online free no account, digitally sign pdf, free sign pdf, how to sign pdf on iphone, sign pdf on iphone" />
+		<link rel="canonical" href="https://onlinesignpdf.com/" />
+		
+		<!-- Open Graph / Web Share Meta Tags -->
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content="Online PDF Signature — Sign PDF Online Free & Digitally" />
+		<meta property="og:description" content="Add signatures to PDF files client-side directly in your browser. Complete privacy without server uploads. Secure, free, and works on iPhones, tablets, and computers." />
+		<meta property="og:url" content="https://onlinesignpdf.com/" />
+		<meta property="og:site_name" content="SignPDF" />
+		
+		<!-- Twitter Card -->
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content="Online PDF Signature — Sign PDF Online Free" />
+		<meta name="twitter:description" content="Sign your PDF documents online for free with privacy-first client-side signing. No accounts required." />
 	</head>
 	<body>
 		<slot />

@@ -20,7 +20,9 @@ import {
     Info,
     Maximize2,
     Copy,
-    Layers
+    Layers,
+    Menu,
+    X
 } from 'lucide-react';
 import SignatureCanvas from './SignatureCanvas';
 import { processSignatureImage } from '../utils/imageProcessor';
@@ -94,6 +96,7 @@ export default function Editor() {
     const [customRangeVal, setCustomRangeVal] = useState('');
     const [activeTab, setActiveTab] = useState('sign'); // 'sign' or 'adjust'
     const [mobileView, setMobileView] = useState('controls'); // 'controls' or 'pdf'
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
     const pdfCanvasRef = useRef(null);
     const pdfContainerRef = useRef(null);
@@ -547,14 +550,25 @@ export default function Editor() {
             {/* ─── Top Header/Navigation ─── */}
             <header className="sticky top-0 z-50 flex items-center justify-between px-6 py-3 bg-canvas border-b border-hairline shadow-sm">
                 <div className="flex items-center space-x-3">
-                    <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary text-canvas font-bold text-lg">
-                        S
-                    </div>
-                    <div>
-                        <h1 className="text-base font-semibold tracking-tight text-ink">SignPDF</h1>
-                        <p className="text-xs text-ink-faint leading-none">100% Client-side signing</p>
-                    </div>
+                    <a href="/" className="flex items-center space-x-3 hover:opacity-90 transition">
+                        <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary text-canvas font-bold text-lg select-none">
+                            S
+                        </div>
+                        <div>
+                            <h1 className="text-base font-semibold tracking-tight text-ink text-[15px]">SignPDF</h1>
+                            <p className="text-[10px] text-ink-faint leading-none">onlinesignpdf.com</p>
+                        </div>
+                    </a>
                 </div>
+
+                {/* Primary Header Navigation Links */}
+                <nav className="hidden md:flex items-center space-x-6 text-xs sm:text-sm font-semibold text-ink-secondary">
+                    <a href="/" className="hover:text-primary transition text-primary">Home</a>
+                    <a href="/about" className="hover:text-primary transition">About Us</a>
+                    <a href="/contact" className="hover:text-primary transition">Contact Us</a>
+                    <a href="/privacy" className="hover:text-primary transition">Privacy Policy</a>
+                    <a href="/terms" className="hover:text-primary transition">Terms</a>
+                </nav>
 
                 {/* Selected PDF display title */}
                 {pdfDoc && (
@@ -584,8 +598,58 @@ export default function Editor() {
                             <span>Upload PDF to start signing</span>
                         </div>
                     )}
+
+                    {/* Hamburger Menu Toggle Button (Visible on mobile viewports only) */}
+                    <button
+                        onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+                        className="md:hidden p-1.5 text-ink-secondary hover:bg-canvas-soft rounded-md transition focus:outline-none"
+                        aria-label="Toggle Navigation Menu"
+                    >
+                        {mobileMenuOpen ? <X size={20} /> : <Menu size={20} />}
+                    </button>
                 </div>
             </header>
+
+            {/* Mobile collapsible navigation dropdown panel */}
+            {mobileMenuOpen && (
+                <div className="md:hidden border-b border-hairline bg-canvas flex flex-col px-6 py-4 space-y-3 z-40 shrink-0">
+                    <a
+                        href="/"
+                        className="text-xs font-semibold text-primary hover:text-primary-active py-1.5 border-b border-hairline/40 transition"
+                        onClick={() => setMobileMenuOpen(false)}
+                    >
+                        Home
+                    </a>
+                    <a
+                        href="/about"
+                        className="text-xs font-semibold text-ink-secondary hover:text-primary py-1.5 border-b border-hairline/40 transition"
+                        onClick={() => setMobileMenuOpen(false)}
+                    >
+                        About Us
+                    </a>
+                    <a
+                        href="/contact"
+                        className="text-xs font-semibold text-ink-secondary hover:text-primary py-1.5 border-b border-hairline/40 transition"
+                        onClick={() => setMobileMenuOpen(false)}
+                    >
+                        Contact Us
+                    </a>
+                    <a
+                        href="/privacy"
+                        className="text-xs font-semibold text-ink-secondary hover:text-primary py-1.5 border-b border-hairline/40 transition"
+                        onClick={() => setMobileMenuOpen(false)}
+                    >
+                        Privacy Policy
+                    </a>
+                    <a
+                        href="/terms"
+                        className="text-xs font-semibold text-ink-secondary hover:text-primary py-1.5 transition"
+                        onClick={() => setMobileMenuOpen(false)}
+                    >
+                        Terms & Conditions
+                    </a>
+                </div>
+            )}
 
             {/* Mobile Tab Switcher */}
             <div className="lg:hidden flex border-b border-hairline bg-canvas p-1 flex-shrink-0">
@@ -1130,48 +1194,182 @@ export default function Editor() {
                                 )}
                             </div>
                         ) : (
-                            /* Empty Workspace placeholder (Notion empty state aesthetic) */
-                            <div className="max-w-md w-full bg-canvas border border-hairline rounded-xl shadow-sm p-8 text-center my-auto">
-                                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-5 text-primary">
-                                    <PenTool size={30} />
+                            /* Empty Workspace placeholder (Notion empty state aesthetic) with SEO Guide */
+                            <div className="max-w-2xl w-full my-auto py-8 flex flex-col items-center space-y-8 select-text">
+                                <div className="max-w-md w-full bg-canvas border border-hairline rounded-xl shadow-sm p-8 text-center">
+                                    <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-5 text-primary">
+                                        <PenTool size={30} />
+                                    </div>
+
+                                    <h2 className="text-xl font-bold tracking-tight text-ink mb-2">
+                                        Sign Your PDF Client-Side
+                                    </h2>
+
+                                    <p className="text-xs text-ink-secondary leading-relaxed mb-6">
+                                        Add signature images directly onto PDF vectors completely in the browser. Zero server upload maintains highest privacy settings.
+                                    </p>
+
+                                    <div className="flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-3 justify-center">
+                                        <button
+                                            onClick={() => fileInputRef.current?.click()}
+                                            className="flex items-center justify-center space-x-2 bg-primary hover:bg-primary-active active:scale-95 text-canvas text-sm font-semibold py-2 px-6 rounded-full shadow transition"
+                                        >
+                                            <Upload size={16} />
+                                            <span>Upload Document</span>
+                                        </button>
+
+                                        <button
+                                            onClick={() => sigInputRef.current?.click()}
+                                            className="flex justify-center items-center space-x-2 bg-canvas hover:bg-canvas-soft text-ink-secondary text-sm font-semibold py-2 px-6 border border-hairline rounded-full transition"
+                                        >
+                                            <PenTool size={16} />
+                                            <span>Add Signature</span>
+                                        </button>
+                                    </div>
                                 </div>
 
-                                <h2 className="text-xl font-bold tracking-tight text-ink mb-2">
-                                    Sign Your PDF Client-Side
-                                </h2>
+                                {/* SEO Guide Article for Users */}
+                                <div className="w-full text-left bg-canvas border border-hairline rounded-xl p-6 sm:p-8 space-y-5 shadow-xs">
+                                    <h3 className="text-base font-bold text-ink flex items-center space-x-2">
+                                        <PenTool size={16} className="text-primary" />
+                                        <span>Online PDF Signature Guide</span>
+                                    </h3>
 
-                                <p className="text-sm text-ink-secondary leading-relaxed mb-6">
-                                    Add signature images directly onto PDF vectors completely in the browser. Zero server upload maintains highest privacy settings.
-                                </p>
+                                    <div className="space-y-4 text-xs text-ink-secondary leading-relaxed border-t border-hairline pt-4">
+                                        <p>
+                                            In the modern corporate, administrative, and creative landscape, physical paperwork has rapidly become a relic of the past. The demand to <strong className="text-ink font-semibold">sign pdf</strong> files instantly has transitioned from a convenience to a critical operational requirement. Whether checking off a lease agreement, appending a formal stamp to an invoice, or verifying a business partnership contract, our <strong className="text-ink font-semibold">online pdf signature</strong> solution offers a seamless method to conduct your daily documentation goals online. By integrating modern web standards, you can now <strong className="text-ink font-semibold">sign pdf online</strong> in a highly responsive interface without installing bloated software packages, plugins, or system extensions.
+                                        </p>
 
-                                <div className="flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-3 justify-center">
-                                    <button
-                                        onClick={() => fileInputRef.current?.click()}
-                                        className="flex items-center justify-center space-x-2 bg-primary hover:bg-primary-active active:scale-95 text-canvas text-sm font-semibold py-2 px-6 rounded-full shadow transition"
-                                    >
-                                        <Upload size={16} />
-                                        <span>Upload Document</span>
-                                    </button>
+                                        <h4 className="text-xs font-bold text-ink pt-1 uppercase tracking-wider">
+                                            Why Choose a Client-Side Online PDF Signature?
+                                        </h4>
+                                        <p>
+                                            Typical commercial platforms that let you <strong className="text-ink font-semibold">sign pdf online free</strong> share page contents, private metadata, and signature outlines directly with cloud servers. For sensitive papers (such as financial records, NDA drafts, or health reports), sending files to third-party datacenters introduces major security exposures. Our engine resolves this by doing all file processing entirely on your local machine.
+                                        </p>
+                                        <p>
+                                            Your files remain securely inside your local browser sandbox. This creates a secure system where you can <strong className="text-ink font-semibold">sign pdf free</strong> of tracking, storage concerns, or breach risks. In addition, if you need to <strong className="text-ink font-semibold">sign pdf document digitally</strong> without creating login credentials, our platform allows you to <strong className="text-ink font-semibold">sign pdf online free no account</strong>. You get full access to professional signature tools with no signup barriers, no login delays, and no credentials storage concerns. The ability to <strong className="text-ink font-semibold">digitally sign pdf</strong> files securely should be a basic utility available to everyone, everywhere.
+                                        </p>
 
-                                    <button
-                                        onClick={() => sigInputRef.current?.click()}
-                                        className="flex justify-center items-center space-x-2 bg-canvas hover:bg-canvas-soft text-ink-secondary text-sm font-semibold py-2 px-6 border border-hairline rounded-full transition"
-                                    >
-                                        <PenTool size={16} />
-                                        <span>Add Signature</span>
-                                    </button>
+                                        <h4 className="text-xs font-bold text-ink pt-1 uppercase tracking-wider">
+                                            Key Features & Customization Options
+                                        </h4>
+                                        <ul className="list-disc pl-4 space-y-1.5 list-inside">
+                                            <li>
+                                                <strong className="text-ink font-medium">Automatic Background Removal</strong>: Draw signature on white paper, scan/photo it. The custom canvas processor automatically strips white pixels leaving a clean alpha channel.
+                                            </li>
+                                            <li>
+                                                <strong className="text-ink font-medium">Margin Cropping</strong>: Bounding box auto-detection crops signature margins to ease rotation and scaling.
+                                            </li>
+                                            <li>
+                                                <strong className="text-ink font-medium">Apply to All Pages Checkbox</strong>: Instantly replicates the signature stamp across all sheets.
+                                            </li>
+                                        </ul>
+
+                                        <h4 className="text-xs font-bold text-ink pt-1 uppercase tracking-wider">
+                                            Cross-Platform Support: Sign PDF on iPhone
+                                        </h4>
+                                        <p>
+                                            Users frequently ask <strong className="text-ink font-semibold">how to sign pdf on iphone</strong> or mobile devices when they are away from their offices. Our layout is configured with responsive viewport templates. To <strong className="text-ink font-semibold">sign pdf on iphone</strong>, simply open Safari or Chrome on your mobile device and navigate to our page. Tap "Upload Document" and choose your PDF file. The workspace automatically fits the canvas zoom to your screen width.
+                                        </p>
+                                        <p>
+                                            Upload your signature image, scale the signature element inside the Konva wrapper, and export the completed PDF file straight to your local Files app. Having a responsive <strong className="text-ink font-semibold">online sign pdf</strong> utility in your pocket completely resolves typical mobile signature blockers. Getting your <strong className="text-ink font-semibold">free sign pdf</strong> layouts has never been easier or more secure.
+                                        </p>
+                                    </div>
                                 </div>
 
-                                <div className="mt-8 pt-6 border-t border-hairline flex justify-around text-xxs text-ink-faint">
-                                    <div className="flex items-center space-x-1">
-                                        <span>✓ Fully local</span>
+                                {/* FAQ Accordion Section for Users */}
+                                <div className="w-full text-left bg-canvas border border-hairline rounded-xl p-6 sm:p-8 space-y-5 shadow-xs">
+                                    <h3 className="text-base font-bold text-ink">
+                                        Frequently Asked Questions (FAQ)
+                                    </h3>
+
+                                    <div className="space-y-4 pt-3 border-t border-hairline">
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>Can I sign a PDF file electronically? (How to sign a PDF)</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                Yes, you can <strong className="text-ink font-semibold">sign a pdf file electronically</strong> or digitally with our client-side tools. To <strong className="text-ink font-semibold">sign pdf</strong> files, simply upload your file to the editor, upload your signature graphic, place and orient the signature bounding block, and click save. The system executes all operations instantly inside your local browser memory space.
+                                            </p>
+                                        </details>
+
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>How can I sign PDFs online? (Online PDF Signature)</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                To <strong className="text-ink font-semibold">sign pdf online</strong>, navigate to our free page, choose your documents via file picker, and add an <strong className="text-ink font-semibold">online pdf signature</strong> stamp. Our system serves as a web utility, bypassing any requirement for software installations, registration forms, or system plugins.
+                                            </p>
+                                        </details>
+
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>How do I electronically sign a document in PDF? (How to sign a PDF electronically)</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                To <strong className="text-ink font-semibold">electronically sign a pdf</strong> or to <strong className="text-ink font-semibold">sign a pdf document</strong>, choose our positioning tools. Upload your document first, choose a signature image, use background-removal to filter white space, and position it on the canvas scale. This allows you to <strong className="text-ink font-semibold">digitally sign a pdf</strong> or <strong className="text-ink font-semibold">electronically sign a document in pdf</strong> cleanly.
+                                            </p>
+                                        </details>
+
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>How to sign pdf with no upload just in browser?</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                If you want to <strong className="text-ink font-semibold">sign pdf online free</strong> without uploading document bodies to cloud directories, our serverless architecture is design-tuned to help. The site functions as a client-side sandbox container. This enables you to <strong className="text-ink font-semibold">sign pdf online free no account</strong> and <strong className="text-ink font-semibold">sign pdf free</strong> of tracking risks.
+                                            </p>
+                                        </details>
+
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>How to sign a PDF on iPhone? (How to sign pdf on iphone)</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                To <strong className="text-ink font-semibold">sign pdf on iphone</strong> or <strong className="text-ink font-semibold">sign a pdf on iphone</strong>: open Safari on your iOS device, visit our page, load the PDF from your device storage, place the transparent signature box, and tap export. You can customize, fit, and sign contracts anywhere without desktop dependencies.
+                                            </p>
+                                        </details>
+
+                                        <details className="group border border-hairline rounded-lg bg-canvas p-4 transition hover:border-hairline-hover cursor-pointer">
+                                            <summary className="flex justify-between items-center font-semibold text-xs text-ink list-none">
+                                                <span>Is signing PDFs online safe? (Digitally sign pdf)</span>
+                                                <span className="transition group-open:rotate-180">
+                                                    <svg fill="none" height="16" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="16" className="h-3.5 w-3.5 text-ink-secondary"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                                                </span>
+                                            </summary>
+                                            <p className="mt-3 text-xs text-ink-secondary leading-relaxed border-t border-hairline/50 pt-3 select-text">
+                                                Standard online platforms present security risks by uploading contracts onto database servers. By contrast, our privacy architecture renders everything inside browser RAM. Neither your PDF nor your typed/drawn signature images are uploaded to any server, making the process 100% safe.
+                                            </p>
+                                        </details>
                                     </div>
-                                    <div className="flex items-center space-x-1">
-                                        <span>✓ Background filtering</span>
-                                    </div>
-                                    <div className="flex items-center space-x-1">
-                                        <span>✓ Multi-page ranges</span>
-                                    </div>
+
+                                    {/* Workspace Footer Links */}
+                                    <footer className="w-full text-center py-10 border-t border-hairline mt-12 text-xxs text-ink-muted">
+                                        <div className="flex justify-center space-x-6 mb-4 font-semibold text-ink-secondary text-xs">
+                                            <a href="/" className="hover:text-primary transition">Sign PDF</a>
+                                            <a href="/about" className="hover:text-primary transition">About Us</a>
+                                            <a href="/contact" className="hover:text-primary transition">Contact Us</a>
+                                            <a href="/privacy" className="hover:text-primary transition">Privacy Policy</a>
+                                            <a href="/terms" className="hover:text-primary transition">Terms</a>
+                                        </div>
+                                        <p className="text-ink-faint">
+                                            © 2026 onlinesignpdf.com. All rights reserved. 100% secure, local browser document signing.
+                                        </p>
+                                    </footer>
                                 </div>
                             </div>
                         )}
